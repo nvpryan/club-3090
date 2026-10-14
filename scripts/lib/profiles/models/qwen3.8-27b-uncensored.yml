@@ -1,0 +1,153 @@
+schema_version: 1
+id: qwen3.8-27b-uncensored
+display_name: Qwen 3.8 27B Uncensored (OrcaRouter)
+description: "orcarouter/Qwen3.8-27B-Uncensored-INT8 — OrcaRouter's abliterated (refusal-removed) INT8 W8A8 build of Qwen3.8-27B: same Qwen3.5-class hybrid (16 full-attention + 48 linear-attention layers, embedded MTP, full VLM) at 262K ctx; per-channel INT8 weights + dynamic per-token INT8 activations, with the vision tower / norms / embeddings / lm_head / GDN in_proj_a+b / MTP head in BF16. Gated HF repo (Apache-2.0, inherited from the base); NOT booted on this stack when added."
+family: qwen35-dense
+# orcarouter/Qwen3.8-27B-Uncensored-INT8 is a FINE-TUNE of Qwen/Qwen3.8-27B:
+# abliteration FIRST (a single refusal direction estimated at layer 38 and
+# orthogonalized out of 131 residual-writing matrices in float32, applied
+# consistently to the MTP head as well), then INT8 W8A8 quantization —
+# compressed-tensors `int-quantized`: per-channel INT8 weights (taken from the
+# weights, no calibration) + symmetric DYNAMIC per-token INT8 activations
+# (computed at runtime, no calibration set). Fully data-free. The 400 quantized
+# language-model linears target the same module set as the official FP8
+# checkpoint; the vision tower, all norms, lm_head, embeddings and the GDN
+# in_proj_a / in_proj_b dt projections are KEPT IN BF16, and the MTP head is
+# re-injected in BF16 afterwards (it ships as the separate `model-extra`
+# shard) so speculative decoding keeps working. Per the author's card the
+# text_config is unchanged from the base, so every architecture fact below is
+# copied verbatim from qwen3.8-27b.yml. What differs is the weights (31.2 GB
+# vs the base's 30.9) and the BEHAVIOUR: the refusal alignment is removed.
+#
+# GATED HF REPO: a user must accept the author's terms on
+# huggingface.co/orcarouter/Qwen3.8-27B-Uncensored-INT8 before setup.sh can
+# fetch it (the user's HF token goes in ~/.config/club-3090/secrets.env).
+# LICENSE: Apache-2.0, inherited from the base model — abliteration and
+# quantization do not change the license obligations. The author's disclaimer
+# is load-bearing: the model complies with harmful requests; it is for
+# legitimate research (refusal-mechanism study, red-teaming, robustness
+# evaluation), and the authors accept no liability.
+#
+# Sibling releases from the same lab (not cataloged here):
+#   orcarouter/Qwen3.8-27B-Uncensored (BF16 source)
+#   orcarouter/Qwen3.8-27B-Uncensored-FP8 (block-FP8 for vLLM)
+#   orcarouter/Qwen3.8-27B-Uncensored-GGUF (2-16 bit for llama.cpp)
+#   orcarouter/Qwen3.8-27B-Uncensored-NVFP4 (Blackwell)
+#   orcarouter/Qwen3.8-27B-Uncensored-MLX (Apple Silicon)
+# ─── arch block copied from qwen3.8-27b.yml ─────────────────────────────────
+# Qwen/Qwen3.8-27B — architectures: ["Qwen3_5ForConditionalGeneration"],
+# model_type: qwen3_5 (text_config.model_type: qwen3_5_text). Same arch CLASS as
+# Tess-4-27B, hence the same `qwen35-dense` family tag ("dense" = non-MoE in this
+# repo's tag vocabulary; the ATTENTION is hybrid). Chosen over
+# `qwen3-next-hybrid` (qwen3.6-27b's tag) because the tag tracks the registered
+# arch class (qwen35 / Qwen3_5For…), not the marketing version. Both tags are
+# already in llama-cpp-local.supported_model_families, so the choice does not
+# change what loads — only what the catalog claims.
+#
+# ⚠️ HYBRID ATTENTION, not uniform GQA. config.json declares layer_types as
+# linear_attention x64 PLUS full_attention_interval: 4 — the interval is what
+# governs: every 4th layer is full attention => 16 full-attention (KV-growing)
+# layers + 48 linear-attention (DeltaNet-style, recurrent-state) layers.
+# The attn fields below describe the 16 FULL-ATTENTION layers ONLY. Naive
+# 64-layer KV math overestimates the pool ~4x — the same trap documented for
+# Tess-4-27B and Qwen3.6-27B. See docs/KV_MATH.md "General KV cache formula".
+#
+# NOT MoE: config.json carries no num_experts / num_experts_per_tok, so the MoE
+# block is deliberately absent (all params resident, dense FFN).
+hidden_size: 5120
+num_hidden_layers: 64
+num_attn_layers: 16          # derived: 64 / full_attention_interval(4)
+num_gdn_layers: 48           # derived: 64 - 16 (linear_attention layers)
+mtp_num_hidden_layers: 1     # built-in MTP head is a KV-BEARING layer (+6.25% per-token KV; measured 2026-09-15)
+num_attn_heads: 24
+num_kv_heads: 4
+head_dim_attn: 256           # config.json text_config.head_dim
+intermediate_size: 17408
+linear_num_k_heads: 16       # config.json text_config.linear_num_key_heads
+linear_num_v_heads: 48       # config.json text_config.linear_num_value_heads
+# FILLED IN 2026-08-14 from the FP8 safetensors repo's own config.json, exactly as
+# the earlier "fill them in when the safetensors repo is pulled" note asked. These
+# are READ, not copied from the Qwen3.6 profile — they happen to match it, which is
+# a finding rather than an assumption. They only feed the DeltaNet recurrent-state
+# term (single-digit MB — see KV_MATH.md).
+linear_k_head_dim: 128       # config.json text_config.linear_key_head_dim
+linear_v_head_dim: 128       # config.json text_config.linear_value_head_dim
+linear_conv_kernel_dim: 4    # config.json text_config.linear_conv_kernel_dim
+max_ctx_supported: 262144    # config.json text_config.max_position_embeddings
+# Qwen3-Next-family convention: K and V are stored separately. NOT read from
+# config.json (it is not a config field) and NOT yet confirmed against a boot
+# log — nothing has booted. If a first boot reports a KV pool 2x smaller than the
+# formula predicts, this is the field to flip (see ADDING_MODELS.md Step 5).
+attention_k_eq_v: false
+# HYBRID (KV on 16 of 64 layers) — tools/kv-calc.py has no hybrid model for this
+# family, exactly as for tess-4-27b. C12 (KV projection) is skipped; ALL FOUR
+# shipped slugs (2 llama.cpp + 2 vLLM) carry kvcalc_key="SKIP" anyway — the vLLM
+# pair deliberately so, matching the qwen3.6-27b fp8 tier, because kv-calc cannot
+# model this attention layout and a prediction row would be fiction.
+kv_calc_supported: false
+# ⚠️ NOT wired into tools/kv-calc.py for THIS id (kv-calc registers models
+# by id; the base model's wiring does not transfer — and a prediction row
+# without its own measured anchors would be fiction). The one slug this model
+# ships carries kvcalc_key: SKIP, same as the thinkingcap-qwen3.8-27b
+# replicas. The arch is identical to qwen3.8-27b, so wiring it is
+# mechanical if it is ever wanted.
+# ⚠️ MODEL-level capability, NOT a per-slug promise. FLIPPED false -> true
+# 2026-08-14 when the official FP8 safetensors variant was added: that checkpoint
+# carries the vision tower IN-REPO (the FP8 quant explicitly SKIPS every
+# visual.blocks.* module) together with preprocessor_config.json and
+# video_preprocessor_config.json, so vLLM can serve images/video from it with no
+# separate projector download. Per variant, as of today:
+#   fp8            -> vision-capable (tower + preprocessors present). ⚠️ NEVER
+#                     EXERCISED: no image or video request has been served.
+#   unsloth-iq4xs  -> TEXT-ONLY: the GGUF repo's mmproj-{BF16,F16}.gguf were not
+#   unsloth-q8kxl     pulled, so neither llama.cpp compose mounts a projector.
+#                     Enabling vision there still needs a third download plus a
+#                     `kind: mmproj` weights entry and a `-vision.yml` compose
+#                     (see the qwen3.6-27b gguf_mmproj_f16 entry for the shape).
+# ⚠️ MODEL-level capability, NOT a per-slug promise. The BF16 vision tower
+# ships IN-REPO (the INT8 quant keeps every visual.blocks.* module at full
+# precision, exactly like the base's FP8 variant) together with
+# preprocessor_config.json and video_preprocessor_config.json, so vLLM can
+# serve images/video from the one download — no separate projector.
+# ⚠️ NOT EXERCISED ON THIS STACK: no image or video request has been served by
+# this slug (it has not booted here); the author's card reports the vision
+# path is byte-identical to their BF16/FP8 builds, which are verified to read
+# images and OCR.
+vision_capable: true
+weights:
+  # OrcaRouter INT8 W8A8 — the model's only (and default) weights variant.
+  # NO `files:` filter ON PURPOSE: this is a SINGLE-artifact repo (one quant),
+  # and serving needs the whole thing — 7 model shards + 1 `model-extra`
+  # shard (the BF16 MTP head) + config/generation config + tokenizer +
+  # chat_template.jinja + both preprocessor configs. A whole-repo fetch is the
+  # correct scope here (the "two silent traps" in ADDING_MODELS.md), and the
+  # local_subdir is unique, so it cannot collide with a sibling slice.
+  int8:
+    path: qwen3.8-27b-uncensored-int8
+    local_subdir: qwen3.8-27b-uncensored-int8
+    size_gb: 31.2
+    format: compressed-tensors
+    status: community-experimental
+    hf_repo: orcarouter/Qwen3.8-27B-Uncensored-INT8
+    engine: vllm
+    kind: main
+    verify_glob: "*.safetensors"
+    manual_note: "orcarouter's INT8 W8A8 build of the abliterated Qwen3.8-27B: 400 language-model linears at per-channel INT8 weights + dynamic per-token INT8 activations (compressed-tensors int-quantized, fully data-free); vision tower, all norms, lm_head, embeddings and GDN in_proj_a/in_proj_b stay BF16; the MTP head is re-injected BF16 in the separate `model-extra` shard (849 MB) so speculative decoding keeps working. 31.2 GB across 8+1 shards (1599 tensors; the full file tree incl. tokenizer/chat template/preprocessors is ~31.3 GB). GATED HF REPO — accept the author's terms on HF first (Apache-2.0 inherited from the base). vLLM picks the quantization path from the checkpoint's own quantization_config — the compose deliberately passes NO --quantization flag. The author's card: refusal alignment removed (their probe: 0/5 harmful prompts refused, vs 64-99% for the base), capability within ~1.3 pt of the base per their FP8 card, verified by the author on vLLM + MTP on an H200 — none of that has been re-verified on this stack; the slug is incubating and unbooted here. 31.2 GB of weights do not fit one 24 GB card: this is a dual-card (TP=2) model."
+default_weight_variant: int8
+# Sole drafter: the EMBEDDED MTP head (the `model-extra` shard). No external
+# drafter is wired for this model: the base model's DFlash2 drafters
+# (syvai / z-lab) are keyed to the base checkpoint, and the only slug this
+# model ships is the built-in-MTP one.
+compatible_drafters:
+  - qwen-mtp-builtin
+# Same validity list as qwen3.8-27b.yml: 24 attention heads divide by 1/2/4/8
+# (the binding constraint in vLLM is attention heads, not KV heads — see the
+# reasoning in that profile); 3/5/6/7 do not.
+valid_tp:
+  - 1
+  - 2
+  - 4
+  - 8
+requires_genesis: false
+# No `setup:` block: dispatch is default — the sole weights variant is the
+# primary fetch, there are no aliases, drafters or companions to steer.
